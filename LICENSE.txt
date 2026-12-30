@@ -1,0 +1,15 @@
+MAILBLAST DESK — END-USER LICENSE AGREEMENT (TERMS & CONDITIONS)
+
+1. GRANT OF LICENSE
+MailBlast Desk is licensed to you for installation and use on Microsoft Windows workstations for managing your own email accounts, templates, and authorized bulk email campaigns.
+
+2. RESPONSIBLE USE & ANTI-SPAM COMPLIANCE
+You agree to use MailBlast Desk strictly in compliance with applicable anti-spam and data-protection laws (including CAN-SPAM, GDPR, and local regulations). You must only send bulk emails to recipients who have consented or have a legitimate business relationship, and you must honor all unsubscribe requests promptly.
+
+3. LOCAL DATA & CREDENTIALS
+MailBlast Desk stores your local database, templates, and campaign history in your Windows user profile (%LOCALAPPDATA%\MailBlastDesk) and stores mail account passwords in Windows Credential Manager. You are responsible for backing up your local data and securing your credentials.
+
+4. DISCLAIMER OF WARRANTY
+THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT.
+
+By clicking "I accept the agreement" and installing MailBlast Desk, you acknowledge that you have read and agree to these Terms & Conditions.
