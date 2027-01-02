@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import mimetypes
 import random
+import re
 import smtplib
 import ssl
 import time
@@ -21,6 +23,44 @@ from mailblast.db.connection import Database
 from mailblast.db.repositories.account_repo import Account, AccountRepository
 from mailblast.db.repositories.campaign_repo import Campaign, CampaignRepository
 from mailblast.db.repositories.message_repo import MessageRepository
+
+
+_DATA_IMAGE_RE = re.compile(
+    r"""src=(['"])data:image/([a-zA-Z0-9+.-]+);base64,([A-Za-z0-9+/=\s]+)\1""",
+    re.IGNORECASE,
+)
+
+
+def _extract_inline_data_images(
+    html_body: str, domain: str
+) -> tuple[str, list[tuple[bytes, str, str, str]]]:
+    """Replace embedded data:image/...;base64 URLs with cid: references for email clients."""
+    inline_images: list[tuple[bytes, str, str, str]] = []
+    seen_cids: dict[str, str] = {}
+
+    def _replace(match: re.Match[str]) -> str:
+        quote = match.group(1)
+        raw_subtype = match.group(2).lower().split("+")[0]
+        subtype = "jpeg" if raw_subtype == "jpg" else raw_subtype
+        b64_payload = "".join(match.group(3).split())
+        cache_key = f"{subtype}:{b64_payload}"
+        if cache_key in seen_cids:
+            return f"src={quote}cid:{seen_cids[cache_key]}{quote}"
+        try:
+            img_bytes = base64.b64decode(b64_payload, validate=True)
+        except Exception:
+            return match.group(0)
+
+        idx = len(inline_images) + 1
+        cid_value = f"inline_{idx}_{uuid.uuid4().hex[:8]}@{domain}"
+        ext = "jpg" if subtype == "jpeg" else subtype
+        filename = f"inline_{idx}.{ext}"
+        seen_cids[cache_key] = cid_value
+        inline_images.append((img_bytes, subtype, cid_value, filename))
+        return f"src={quote}cid:{cid_value}{quote}"
+
+    processed_html = _DATA_IMAGE_RE.sub(_replace, html_body)
+    return processed_html, inline_images
 
 
 def build_personalized_message(
@@ -46,6 +86,8 @@ def build_personalized_message(
     sender_domain = account.email.split("@")[-1] if "@" in account.email else "localhost"
     msg_id = message_id_hdr or make_msgid(idstring=uuid.uuid4().hex[:12], domain=sender_domain)
 
+    processed_html, inline_images = _extract_inline_data_images(html_body, sender_domain)
+
     msg = EmailMessage()
     msg["From"] = formataddr((account.display_name, account.email))
     msg["To"] = formataddr((recipient_name, recipient_email)) if recipient_name else recipient_email
@@ -54,7 +96,18 @@ def build_personalized_message(
     msg["Message-ID"] = msg_id
 
     msg.set_content(text_body or " ")
-    msg.add_alternative(html_body, subtype="html")
+    msg.add_alternative(processed_html, subtype="html")
+    if inline_images:
+        html_part = msg.get_payload(1)
+        for img_bytes, subtype, cid_value, filename in inline_images:
+            html_part.add_related(
+                img_bytes,
+                maintype="image",
+                subtype=subtype,
+                cid=f"<{cid_value}>",
+                filename=filename,
+                disposition="inline",
+            )
 
     all_attachments = list(campaign.common_attachments)
     if per_recipient_attachment:

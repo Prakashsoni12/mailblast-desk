@@ -24,9 +24,57 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=[
+        "tkinter",
+        "_tkinter",
+        "unittest",
+        "pydoc",
+        "doctest",
+        "pytest",
+        "_pytest",
+        "PySide6.Qt3DCore",
+        "PySide6.Qt3DRender",
+        "PySide6.Qt3DInput",
+        "PySide6.Qt3DLogic",
+        "PySide6.Qt3DAnimation",
+        "PySide6.Qt3DExtras",
+        "PySide6.QtCharts",
+        "PySide6.QtDataVisualization",
+        "PySide6.QtGraphs",
+        "PySide6.QtMultimedia",
+        "PySide6.QtMultimediaWidgets",
+        "PySide6.QtBluetooth",
+        "PySide6.QtNfc",
+        "PySide6.QtSensors",
+        "PySide6.QtSerialPort",
+        "PySide6.QtSerialBus",
+        "PySide6.QtSql",
+        "PySide6.QtTest",
+        "PySide6.QtDesigner",
+        "PySide6.QtHelp",
+        "PySide6.QtRemoteObjects",
+        "PySide6.QtScxml",
+        "PySide6.QtStateMachine",
+        "PySide6.QtTextToSpeech",
+    ],
     noarchive=False,
 )
+
+# Strip unused Chromium DevTools .pak files and non-English WebEngine locales
+_EXCLUDED_DATA_NAMES = {
+    "qtwebengine_devtools_resources.debug.pak",
+    "qtwebengine_devtools_resources.pak",
+}
+_KEEP_LOCALES = {"en-us.pak", "en-gb.pak"}
+a.datas = [
+    entry
+    for entry in a.datas
+    if Path(entry[0]).name.lower() not in _EXCLUDED_DATA_NAMES
+    and not (
+        "qtwebengine_locales" in entry[0].replace("\\", "/").lower()
+        and Path(entry[0]).name.lower() not in _KEEP_LOCALES
+    )
+]
 
 pyz = PYZ(a.pure)
 

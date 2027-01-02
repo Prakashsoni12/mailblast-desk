@@ -10,6 +10,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDateTimeEdit,
@@ -44,7 +45,9 @@ from mailblast.db.connection import Database
 from mailblast.db.repositories.account_repo import AccountRepository
 from mailblast.db.repositories.campaign_repo import Campaign, CampaignRepository
 from mailblast.db.repositories.template_repo import TemplateRepository
+from mailblast.ui.views.direct_recipients_dialog import DirectRecipientsDialog
 from mailblast.ui.widgets.find_replace_bar import FindReplaceBar
+from mailblast.ui.widgets.flow_layout import FlowLayout
 from mailblast.workers.send_worker import SendWorker
 
 
@@ -219,6 +222,7 @@ class CampaignsView(QWidget):
         self._selected_campaign_id: int | None = None
         self._draft_campaign_id: int | None = None
         self._loading_draft_into_form = False
+        self._pending_resend_campaign_ids: list[int] = []
         self._view_mode = "all"
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setSingleShot(True)
@@ -256,10 +260,18 @@ class CampaignsView(QWidget):
         form.addRow("Campaign Name:", self.camp_name_edit)
 
         self.from_combo = QComboBox()
+        self.from_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.from_combo.setMinimumContentsLength(24)
         self.from_combo.currentIndexChanged.connect(self._schedule_draft_save)
         form.addRow("From Account:", self.from_combo)
 
         self.template_combo = QComboBox()
+        self.template_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.template_combo.setMinimumContentsLength(24)
         self.template_combo.currentIndexChanged.connect(self._on_template_picked)
         form.addRow("Pick Template:", self.template_combo)
 
@@ -281,13 +293,16 @@ class CampaignsView(QWidget):
         rep_sc = QShortcut(QKeySequence("Ctrl+H"), self)
         rep_sc.activated.connect(lambda: self.find_bar.open_find(show_replace=True))
 
-        # Recipient import
-        imp_row = QHBoxLayout()
+        # Recipient import / direct entry
+        imp_row = FlowLayout(h_spacing=6, v_spacing=6)
         self.import_btn = QPushButton("Import .xlsx / .csv / .docx")
         self.import_btn.clicked.connect(self._import_file)
+        self.direct_rec_btn = QPushButton("Create / Add Recipients")
+        self.direct_rec_btn.clicked.connect(self._open_direct_recipients_dialog)
         self.import_lbl = QLabel("No file loaded")
         imp_row.addWidget(self.import_btn)
-        imp_row.addWidget(self.import_lbl, 1)
+        imp_row.addWidget(self.direct_rec_btn)
+        imp_row.addWidget(self.import_lbl)
         form.addRow("Recipients:", imp_row)
 
         map_grid = QGridLayout()
@@ -349,7 +364,7 @@ class CampaignsView(QWidget):
         self.draft_status_lbl = QLabel("")
         form.addRow("", self.draft_status_lbl)
 
-        launch_row = QHBoxLayout()
+        launch_row = FlowLayout(h_spacing=6, v_spacing=6)
         self.new_draft_btn = QPushButton("New Draft")
         self.new_draft_btn.clicked.connect(self._reset_builder_for_new_draft)
         self.find_btn = QPushButton("Find / Replace")
@@ -358,7 +373,7 @@ class CampaignsView(QWidget):
         self.validate_btn.clicked.connect(self._run_validation)
         self.preview_btn = QPushButton("Preview")
         self.preview_btn.clicked.connect(self._open_preview_dialog)
-        self.launch_btn = QPushButton("Queue & Start Sending")
+        self.launch_btn = QPushButton("Queue && Start Sending")
         self.launch_btn.setObjectName("PrimaryButton")
         self.launch_btn.clicked.connect(self._launch_campaign)
         launch_row.addWidget(self.new_draft_btn)
@@ -370,10 +385,12 @@ class CampaignsView(QWidget):
 
         b_layout.addWidget(box)
         b_layout.addStretch()
+        self.builder_widget.setMinimumWidth(360)
         splitter.addWidget(self.builder_widget)
 
         # --- Right: Campaigns & Live Monitor ---
         monitor = QWidget()
+        monitor.setMinimumWidth(420)
         m_layout = QVBoxLayout(monitor)
         m_layout.setContentsMargins(8, 0, 0, 0)
         self.monitor_title_lbl = QLabel("Campaigns & Live Delivery Queue")
@@ -383,8 +400,13 @@ class CampaignsView(QWidget):
         self.camp_table.setHorizontalHeaderLabels(
             ["Campaign", "Status", "Delivered", "Sent", "Bounced", "Failed", "Queued", "Total"]
         )
-        self.camp_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        camp_hdr = self.camp_table.horizontalHeader()
+        camp_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col in range(1, 8):
+            camp_hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        camp_hdr.setMinimumSectionSize(48)
         self.camp_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.camp_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.camp_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.camp_table.itemSelectionChanged.connect(self._on_campaign_selected)
         m_layout.addWidget(self.camp_table, 1)
@@ -392,13 +414,17 @@ class CampaignsView(QWidget):
         self.progress_bar = QProgressBar()
         m_layout.addWidget(self.progress_bar)
 
-        ctrl_row = QHBoxLayout()
+        ctrl_row = FlowLayout(h_spacing=6, v_spacing=6)
         self.resume_btn = QPushButton("Start / Resume")
         self.resume_btn.clicked.connect(self._resume_selected)
         self.pause_btn = QPushButton("Pause")
         self.pause_btn.clicked.connect(self._pause_active)
         self.retry_btn = QPushButton("Retry Failed")
         self.retry_btn.clicked.connect(self._retry_failed)
+        self.resend_btn = QPushButton("Resend")
+        self.resend_btn.setObjectName("PrimaryButton")
+        self.resend_btn.setToolTip("Resend selected recipient mail(s) or selected campaign(s) with one click")
+        self.resend_btn.clicked.connect(self._resend_selected)
         self.export_btn = QPushButton("Export Excel Report")
         self.export_btn.clicked.connect(self._export_report)
         self.suppress_btn = QPushButton("Suppress Bounced")
@@ -408,10 +434,10 @@ class CampaignsView(QWidget):
         ctrl_row.addWidget(self.resume_btn)
         ctrl_row.addWidget(self.pause_btn)
         ctrl_row.addWidget(self.retry_btn)
+        ctrl_row.addWidget(self.resend_btn)
         ctrl_row.addWidget(self.export_btn)
         ctrl_row.addWidget(self.suppress_btn)
         ctrl_row.addWidget(self.delete_camp_btn)
-        ctrl_row.addStretch()
         m_layout.addLayout(ctrl_row)
 
         detail_tabs = QTabWidget()
@@ -420,7 +446,12 @@ class CampaignsView(QWidget):
         self.rec_table.setHorizontalHeaderLabels(
             ["Name", "Email", "Status", "Sent Time", "Bounce / Error Reason"]
         )
-        self.rec_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        rec_hdr = self.rec_table.horizontalHeader()
+        rec_hdr.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        rec_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        rec_hdr.setStretchLastSection(True)
+        self.rec_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.rec_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.rec_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         detail_tabs.addTab(self.rec_table, "Recipient Delivery Log")
 
@@ -436,15 +467,19 @@ class CampaignsView(QWidget):
         self.logs_table.setHorizontalHeaderLabels(
             ["Time (UTC)", "Event", "Email", "Code", "Server Response / Detail"]
         )
-        self.logs_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        logs_hdr = self.logs_table.horizontalHeader()
+        logs_hdr.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        logs_hdr.setStretchLastSection(True)
         self.logs_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         diag_layout.addWidget(self.logs_table, 1)
-        detail_tabs.addTab(diag_widget, "SMTP & DNS Diagnostics")
+        detail_tabs.addTab(diag_widget, "SMTP && DNS Diagnostics")
 
         m_layout.addWidget(detail_tabs, 1)
 
         splitter.addWidget(monitor)
-        splitter.setSizes([540, 480])
+        splitter.setStretchFactor(0, 45)
+        splitter.setStretchFactor(1, 55)
+        splitter.setSizes([450, 570])
 
     def refresh_pickers(self) -> None:
         self.from_combo.clear()
@@ -542,6 +577,15 @@ class CampaignsView(QWidget):
             return
 
         self.import_lbl.setText(f"{len(self._imported.rows)} rows loaded")
+        self._populate_column_combos(self._imported.headers)
+        self._run_validation()
+
+    def _open_direct_recipients_dialog(self) -> None:
+        dlg = DirectRecipientsDialog(existing_table=self._imported, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._imported = dlg.to_imported_table()
+        self.import_lbl.setText(f"{len(self._imported.rows)} recipient(s) added")
         self._populate_column_combos(self._imported.headers)
         self._run_validation()
 
@@ -814,6 +858,10 @@ class CampaignsView(QWidget):
         self.delivery_notification.emit(
             f"Campaign {final_status.title()}", summary
         )
+        if final_status != "paused" and self._pending_resend_campaign_ids:
+            next_id = self._pending_resend_campaign_ids.pop(0)
+            self._selected_campaign_id = next_id
+            self._start_worker(next_id)
 
     def _on_campaign_selected(self) -> None:
         items = self.camp_table.selectedItems()
@@ -889,7 +937,10 @@ class CampaignsView(QWidget):
                 reason = rec.bounce_reason or rec.error_message or ""
                 vals = [rec.name, rec.email, rec.status, rec.sent_at or "", reason]
                 for col_idx, val in enumerate(vals):
-                    self.rec_table.setItem(row_idx, col_idx, QTableWidgetItem(val))
+                    item = QTableWidgetItem(val)
+                    if col_idx == 0:
+                        item.setData(Qt.ItemDataRole.UserRole, rec.id)
+                    self.rec_table.setItem(row_idx, col_idx, item)
         finally:
             self.rec_table.setUpdatesEnabled(True)
 
@@ -961,6 +1012,63 @@ class CampaignsView(QWidget):
             return
         self.refresh_campaigns()
         self._start_worker(self._selected_campaign_id)
+
+    def _resend_selected(self) -> None:
+        """One-click resend for selected recipient mail(s) or multi-selected campaign(s)."""
+        if self._active_worker and self._active_worker.isRunning():
+            QMessageBox.information(
+                self, "Busy", "Another campaign is currently sending. Pause it first."
+            )
+            return
+
+        selected_rec_rows = sorted(
+            {idx.row() for idx in self.rec_table.selectionModel().selectedRows()}
+        )
+        created_ids: list[int] = []
+
+        if selected_rec_rows and self._selected_campaign_id is not None:
+            rec_ids: list[int] = []
+            for r in selected_rec_rows:
+                item = self.rec_table.item(r, 0)
+                if item is not None:
+                    rid = item.data(Qt.ItemDataRole.UserRole)
+                    if rid is not None:
+                        rec_ids.append(int(rid))
+            if rec_ids:
+                new_camp = self.campaign_repo.create_resend_campaign(
+                    self._selected_campaign_id, recipient_ids=rec_ids
+                )
+                if new_camp and new_camp.id is not None:
+                    created_ids.append(new_camp.id)
+        else:
+            selected_camp_rows = sorted(
+                {idx.row() for idx in self.camp_table.selectionModel().selectedRows()}
+            )
+            camp_ids: list[int] = []
+            for r in selected_camp_rows:
+                item = self.camp_table.item(r, 0)
+                if item is not None:
+                    cid = item.data(Qt.ItemDataRole.UserRole)
+                    if cid is not None:
+                        camp_ids.append(int(cid))
+            for cid in camp_ids:
+                new_camp = self.campaign_repo.create_resend_campaign(cid)
+                if new_camp and new_camp.id is not None:
+                    created_ids.append(new_camp.id)
+
+        if not created_ids:
+            QMessageBox.information(
+                self,
+                "Resend",
+                "Select one or more sent/campaign mails to resend.",
+            )
+            return
+
+        first_id = created_ids[0]
+        self._pending_resend_campaign_ids = created_ids[1:]
+        self._selected_campaign_id = first_id
+        self.refresh_campaigns()
+        self._start_worker(first_id)
 
     def set_view_mode(self, mode: str) -> None:
         """Switch between builder/live view and filtered campaign history modes."""

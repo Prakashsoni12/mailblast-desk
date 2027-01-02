@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from email.utils import getaddresses
 from typing import Optional
 
 from mailblast.core.bounce_parser import BounceInfo
@@ -981,3 +982,47 @@ class MessageRepository:
                 tuple(params),
             ).fetchall()
             return {str(r["category"] or "primary"): int(r["cnt"]) for r in rows}
+
+    def list_known_emails(self, limit: int = 1000) -> list[str]:
+        """Return deduplicated email suggestions from messages, campaign_recipients, and accounts."""
+        by_addr: dict[str, str] = {}
+
+        def _record(name: str, addr: str) -> None:
+            clean_addr = (addr or "").strip()
+            if "@" not in clean_addr:
+                return
+            key = clean_addr.lower()
+            clean_name = " ".join((name or "").strip().split())
+            if clean_name and clean_name.lower() != key:
+                formatted = f"{clean_name} <{clean_addr}>"
+            else:
+                formatted = clean_addr
+            existing = by_addr.get(key)
+            if existing is None or (len(formatted) > len(existing) and "<" in formatted):
+                by_addr[key] = formatted
+
+        with self.db.session() as conn:
+            for r in conn.execute(
+                "SELECT email, name FROM campaign_recipients WHERE email IS NOT NULL AND email != '' ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall():
+                _record(str(r["name"] or ""), str(r["email"] or ""))
+
+            for r in conn.execute(
+                "SELECT sender, recipients_to, recipients_cc FROM messages ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall():
+                raw_fields = [
+                    str(r["sender"] or ""),
+                    str(r["recipients_to"] or ""),
+                    str(r["recipients_cc"] or ""),
+                ]
+                for name, addr in getaddresses(raw_fields):
+                    _record(name, addr)
+
+            for r in conn.execute(
+                "SELECT display_name, email FROM accounts WHERE email IS NOT NULL AND email != ''"
+            ).fetchall():
+                _record(str(r["display_name"] or ""), str(r["email"] or ""))
+
+        return sorted(by_addr.values(), key=lambda s: s.lower())[:limit]

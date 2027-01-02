@@ -338,7 +338,7 @@ def test_attachments_persist_list_and_os_open(tmp_path: Path, monkeypatch) -> No
     msg_obj = msg_repo.get_message(mid)
     dlg = MailDetailDialog(db, msg_obj)
     assert dlg.att_container.isHidden() is False
-    assert dlg.att_layout.count() >= 3
+    assert dlg.att_layout.count() == 2
 
 
 def test_resolve_cid_signature_images_and_signature_builder(tmp_path: Path, monkeypatch) -> None:

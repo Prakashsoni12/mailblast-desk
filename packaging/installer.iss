@@ -2,7 +2,7 @@
 ; Preserves all user data in %LOCALAPPDATA%\MailBlastDesk across upgrades and uninstalls.
 
 #define MyAppName "MailBlast Desk"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.2.0"
 #define MyAppPublisher "MailBlast Desk"
 #define MyAppExeName "MailBlastDesk.exe"
 

@@ -53,3 +53,13 @@ def test_cleanup_update_temp(tmp_path, monkeypatch) -> None:
 
     cleanup_update_temp()
     assert not update_dir.exists()
+
+
+def test_check_for_github_update_404_returns_none(monkeypatch) -> None:
+    import urllib.error
+
+    def _raise_404(req, timeout=10):
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr("urllib.request.urlopen", _raise_404)
+    assert check_for_github_update("Prakashsoni12/mailblast-desk", current_version="0.2.0") is None

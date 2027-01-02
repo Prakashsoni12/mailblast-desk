@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 
 from mailblast import __version__
 from mailblast.config.providers import PROVIDER_PRESETS
-from mailblast.config.settings import AppSettings, get_app_data_dir
+from mailblast.config.settings import AppSettings, DEFAULT_GITHUB_REPO, get_app_data_dir
 from mailblast.core.ai_assistant import (
     AI_PROVIDER_PRESETS,
     AI_TONE_OPTIONS,
@@ -353,10 +353,6 @@ class SettingsView(QWidget):
         update_box = QGroupBox(f"Updates & Local Storage (v{__version__})")
         upd_form = QFormLayout(update_box)
 
-        self.github_repo_edit = QLineEdit()
-        self.github_repo_edit.setPlaceholderText("owner/mailblast-desk")
-        upd_form.addRow("GitHub Repository:", self.github_repo_edit)
-
         self.auto_update_check = QCheckBox("Automatically check for updates on startup")
         upd_form.addRow("", self.auto_update_check)
 
@@ -662,7 +658,6 @@ class SettingsView(QWidget):
         self.sync_interval_spin.setValue(self.settings.imap_sync_interval_minutes)
         self.notify_mail_check.setChecked(self.settings.notify_new_mail)
         self.notify_delivery_check.setChecked(self.settings.notify_delivery_events)
-        self.github_repo_edit.setText(self.settings.github_repo)
         self.auto_update_check.setChecked(self.settings.auto_check_updates)
 
         self.spellcheck_check.setChecked(self.settings.spellcheck_enabled)
@@ -722,7 +717,7 @@ class SettingsView(QWidget):
         self.settings.imap_sync_interval_minutes = self.sync_interval_spin.value()
         self.settings.notify_new_mail = self.notify_mail_check.isChecked()
         self.settings.notify_delivery_events = self.notify_delivery_check.isChecked()
-        self.settings.github_repo = self.github_repo_edit.text().strip()
+        self.settings.github_repo = self.settings.github_repo or DEFAULT_GITHUB_REPO
         self.settings.auto_check_updates = self.auto_update_check.isChecked()
 
         self.settings.spellcheck_enabled = self.spellcheck_check.isChecked()
@@ -747,11 +742,11 @@ class SettingsView(QWidget):
         QMessageBox.information(self, "Preferences Saved", "Settings updated.")
 
     def _request_update_check(self) -> None:
-        repo = self.github_repo_edit.text().strip()
+        repo = (self.settings.github_repo or DEFAULT_GITHUB_REPO).strip()
         if not repo or "/" not in repo:
-            self.update_status_label.setText("Enter a valid GitHub repo (owner/repo) first.")
+            self.update_status_label.setText("Update repository is not configured.")
             return
-        self.update_status_label.setText("Checking GitHub Releases...")
+        self.update_status_label.setText("Checking for updates...")
         self.check_updates_requested.emit(repo)
 
     def set_update_status(self, message: str) -> None:

@@ -53,9 +53,33 @@ def resolve_cid_images(html: str, msg) -> str:
     return re.sub(r"cid:([^\s\"'<>)]+)", _repl, html, flags=re.IGNORECASE)
 
 
+def _is_inline_cid_image(att, html_body: str = "") -> bool:
+    """Return True if an attachment is an inline CID image already embedded in HTML."""
+    mime_type = str(getattr(att, "content_type", "") or "").split(";")[0].strip().lower()
+    if not mime_type.startswith("image/"):
+        return False
+    raw_cid = str(getattr(att, "content_id", "") or "").strip().strip("<>").lower()
+    disp = str(getattr(att, "content_disposition", "") or "").strip().lower()
+    fname = Path(str(getattr(att, "filename", "") or "")).name
+    if re.match(
+        r"^(?:~WRD\d+\.|image\d{3,}\.(?:png|jpe?g|gif|bmp)$|Outlook-[a-z0-9]+\.(?:png|jpe?g|gif)$|oledata\.mso$|themedata\.thmx$)",
+        fname,
+        re.IGNORECASE,
+    ):
+        return True
+    if raw_cid and disp != "attachment":
+        return True
+    if raw_cid and html_body and f"cid:{raw_cid}" in html_body.lower():
+        return True
+    return False
+
+
 def persist_msg_attachments(message_id: int, msg, msg_repo: MessageRepository) -> int:
     """Write IMAP message attachments to disk and record metadata in SQLite."""
-    atts = getattr(msg, "attachments", None) or []
+    atts = [
+        a for a in (getattr(msg, "attachments", None) or [])
+        if not _is_inline_cid_image(a, getattr(msg, "html", "") or "")
+    ]
     if not atts:
         return 0
     dest_dir = get_attachments_dir() / str(message_id)

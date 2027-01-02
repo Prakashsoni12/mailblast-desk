@@ -260,6 +260,58 @@ class CampaignRepository:
             )
         return campaign
 
+    def create_resend_campaign(
+        self,
+        source_campaign_id: int,
+        recipient_ids: list[int] | None = None,
+    ) -> Campaign | None:
+        """Clone a campaign (all recipients or selected recipient_ids) as a new queued resend."""
+        src = self.get_campaign(source_campaign_id)
+        if src is None or src.status == "draft":
+            return None
+
+        src_recipients = self.list_recipients(source_campaign_id)
+        if recipient_ids is not None:
+            id_set = set(recipient_ids)
+            selected = [r for r in src_recipients if r.id in id_set]
+        else:
+            selected = src_recipients
+
+        if not selected:
+            return None
+
+        unsub = self.get_unsubscribed_emails()
+        validated: list[ValidatedRecipient] = []
+        for r in selected:
+            is_unsub = r.email.strip().lower() in unsub
+            validated.append(
+                ValidatedRecipient(
+                    email=r.email,
+                    name=r.name,
+                    custom_fields=dict(r.custom_fields),
+                    attachment_path=r.attachment_path,
+                    status="skipped_unsubscribed" if (recipient_ids is None and is_unsub) else "queued",
+                )
+            )
+
+        if not any(v.status == "queued" for v in validated):
+            return None
+
+        base_name = src.name.removesuffix(" (Resend)").strip() or "Campaign"
+        new_camp = Campaign(
+            id=None,
+            account_id=src.account_id,
+            template_id=src.template_id,
+            name=f"{base_name} (Resend)",
+            subject_tpl=src.subject_tpl,
+            html_body=src.html_body,
+            status="queued",
+            delay_min_sec=src.delay_min_sec,
+            delay_max_sec=src.delay_max_sec,
+            common_attachments=list(src.common_attachments),
+        )
+        return self.create_campaign(new_camp, validated)
+
     def delete_campaign(self, campaign_id: int) -> None:
         """Delete a campaign and its cascaded recipients and send logs."""
         with self.db.session() as conn:

@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,8 +47,14 @@ def check_for_github_update(
             "User-Agent": f"MailBlastDesk/{current_version}",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            # GitHub returns 404 when no releases have been published yet (or repo is private).
+            return None
+        raise
 
     tag = str(data.get("tag_name", "")).strip()
     latest_ver_str = tag.lstrip("vV")

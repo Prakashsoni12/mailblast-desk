@@ -13,11 +13,12 @@ from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
 from pathlib import Path
 
-from PySide6.QtCore import QThread, QTimer, Signal
+from PySide6.QtCore import QStringListModel, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QCompleter,
     QDialog,
     QFileDialog,
     QFormLayout,
@@ -272,6 +273,8 @@ class ComposeDialog(QDialog):
         form.addRow("From:", self.from_combo)
 
         self.to_edit = QLineEdit(to_addr)
+        self.to_edit.setPlaceholderText("Start typing name or email...")
+        self._setup_to_autocomplete()
         form.addRow("To:", self.to_edit)
 
         self.subject_edit = QLineEdit(subject)
@@ -391,6 +394,38 @@ class ComposeDialog(QDialog):
         self.subject_edit.textChanged.connect(self._on_content_changed)
         self.body_edit.textChanged.connect(self._on_content_changed)
         self.from_combo.currentIndexChanged.connect(self._on_content_changed)
+
+    def _setup_to_autocomplete(self) -> None:
+        suggestions = self.msg_repo.list_known_emails()
+        self._to_completer_model = QStringListModel(suggestions, self)
+        self._to_completer = QCompleter(self._to_completer_model, self)
+        self._to_completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self._to_completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        self._to_completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self._to_completer.setWidget(self.to_edit)
+        self.to_edit.textEdited.connect(self._on_to_text_edited)
+        self._to_completer.activated.connect(self._on_to_suggestion_activated)
+
+    def _on_to_text_edited(self, text: str) -> None:
+        token = text.rsplit(",", 1)[-1].strip()
+        if not token:
+            self._to_completer.popup().hide()
+            return
+        self._to_completer.setCompletionPrefix(token)
+        if self._to_completer.completionCount() > 0:
+            self._to_completer.complete()
+        else:
+            self._to_completer.popup().hide()
+
+    def _on_to_suggestion_activated(self, chosen: str) -> None:
+        current = self.to_edit.text()
+        if "," in current:
+            prefix = current.rsplit(",", 1)[0].rstrip()
+            new_text = f"{prefix}, {chosen}" if prefix else chosen
+        else:
+            new_text = chosen
+        self.to_edit.setText(new_text)
+        self.to_edit.setCursorPosition(len(new_text))
 
     def _sync_signature_checkbox(self) -> None:
         acc_id = self.from_combo.currentData()

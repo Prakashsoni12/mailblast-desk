@@ -54,6 +54,9 @@ def get_logs_dir() -> Path:
     return logs
 
 
+DEFAULT_GITHUB_REPO = "Prakashsoni12/mailblast-desk"
+
+
 @dataclass
 class AppSettings:
     """User-configurable application preferences."""
@@ -65,7 +68,7 @@ class AppSettings:
     notify_new_mail: bool = True
     notify_delivery_events: bool = True
     auto_check_updates: bool = True
-    github_repo: str = ""  # e.g. "owner/mailblast-desk"
+    github_repo: str = DEFAULT_GITHUB_REPO
     spellcheck_enabled: bool = True
     ai_enabled: bool = True
     ai_provider: str = "openai"  # "openai" | "gemini" | "ollama" | "custom"
@@ -88,6 +91,8 @@ class AppSettings:
             raw = json.loads(path.read_text(encoding="utf-8"))
             valid_fields = {f for f in cls.__dataclass_fields__}
             filtered = {k: v for k, v in raw.items() if k in valid_fields}
+            if not filtered.get("github_repo"):
+                filtered["github_repo"] = DEFAULT_GITHUB_REPO
             return cls(**filtered)
         except (OSError, json.JSONDecodeError, TypeError):
             return cls()

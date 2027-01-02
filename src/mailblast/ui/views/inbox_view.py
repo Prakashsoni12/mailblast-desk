@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import html as html_lib
 import re
+import shutil
 from datetime import datetime, timezone
+from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt, Signal
 from PySide6.QtGui import (
@@ -28,6 +30,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -38,6 +41,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QStackedWidget,
     QStyle,
@@ -51,19 +55,27 @@ from PySide6.QtWidgets import (
 from mailblast.core.security import sanitize_email_html
 from mailblast.db.connection import Database
 from mailblast.db.repositories.account_repo import AccountRepository
-from mailblast.db.repositories.message_repo import MailMessage, MessageRepository
+from mailblast.db.repositories.message_repo import AttachmentItem, MailMessage, MessageRepository
 from mailblast.ui.views.compose_dialog import ComposeDialog
 from mailblast.ui.views.mail_detail_dialog import (
+    _INAPP_VIEWABLE_EXTS,
+    AttachmentFetchWorker,
+    AttachmentPreviewDialog,
     MailDetailDialog,
+    _format_size,
     avatar_colors as _avatar_colors,
     format_email_html_document,
     format_reader_date,
     format_recipients_summary,
     format_sender_html,
     initials_for_peer as _initials_for_peer,
+    is_inline_signature_artifact,
+    make_attachment_icon,
     make_reader_icon,
+    open_file_in_os,
 )
 from mailblast.ui.widgets.find_replace_bar import FindReplaceBar
+from mailblast.ui.widgets.flow_layout import FlowLayout
 
 _META_ROLE = Qt.ItemDataRole.UserRole + 1
 _TAG_RE = re.compile(r"<[^>]+>")
@@ -507,6 +519,9 @@ class InboxView(QWidget):
         self._current_category = "all"
         self._current_msg: MailMessage | None = None
         self._rec_expanded = False
+        self._att_expanded = False
+        self._visible_atts: list[AttachmentItem] = []
+        self._att_fetch_worker: AttachmentFetchWorker | None = None
         self._page_limit = max(50, int(page_limit))
 
         self._build_ui()
@@ -673,8 +688,8 @@ class InboxView(QWidget):
         # Card header: Avatar | Sender + To | Right-aligned Action Icons + Date
         self.card_header = QWidget()
         hdr_row = QHBoxLayout(self.card_header)
-        hdr_row.setContentsMargins(20, 16, 20, 10)
-        hdr_row.setSpacing(12)
+        hdr_row.setContentsMargins(16, 8, 16, 4)
+        hdr_row.setSpacing(10)
 
         self.avatar_lbl = QLabel("?")
         self.avatar_lbl.setFixedSize(40, 40)
@@ -801,7 +816,55 @@ class InboxView(QWidget):
         self.card_header.hide()
         card_layout.addWidget(self.card_header)
 
+        # Compact Outlook-style Attachments Strip
+        self.att_container = QWidget()
+        att_outer = QVBoxLayout(self.att_container)
+        att_outer.setContentsMargins(16, 0, 16, 4)
+        att_outer.setSpacing(2)
+
+        self._att_scroll = QScrollArea()
+        self._att_scroll.setWidgetResizable(True)
+        self._att_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._att_scroll.setMaximumHeight(36)
+        self._att_cards_wrap = QWidget()
+        self.att_layout = FlowLayout(self._att_cards_wrap, margin=0, h_spacing=6, v_spacing=4)
+        self._att_scroll.setWidget(self._att_cards_wrap)
+        att_outer.addWidget(self._att_scroll)
+
+        att_actions = QHBoxLayout()
+        att_actions.setContentsMargins(0, 0, 0, 0)
+        att_actions.setSpacing(12)
+
+        self._att_toggle_btn = QPushButton("")
+        self._att_toggle_btn.setFlat(True)
+        self._att_toggle_btn.setFixedHeight(18)
+        self._att_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._att_toggle_btn.setStyleSheet(
+            "QPushButton { border: none; background: transparent; color: #475569; font-size: 11px; padding: 0px 2px; }"
+            "QPushButton:hover { color: #0B57D0; text-decoration: underline; }"
+        )
+        self._att_toggle_btn.clicked.connect(self._toggle_att_expanded)
+
+        self._att_save_all_btn = QPushButton("Save All Attachments")
+        self._att_save_all_btn.setFlat(True)
+        self._att_save_all_btn.setFixedHeight(18)
+        self._att_save_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._att_save_all_btn.setStyleSheet(
+            "QPushButton { border: none; background: transparent; color: #475569; font-size: 11px; padding: 0px 2px; }"
+            "QPushButton:hover { color: #0B57D0; text-decoration: underline; }"
+        )
+        self._att_save_all_btn.clicked.connect(self._save_all_attachments)
+
+        att_actions.addWidget(self._att_toggle_btn)
+        att_actions.addWidget(self._att_save_all_btn)
+        att_actions.addStretch()
+        att_outer.addLayout(att_actions)
+
+        self.att_container.hide()
+        card_layout.addWidget(self.att_container)
+
         self.web_reader = QWebEngineView()
+        self.web_reader.setMinimumHeight(180)
         self.web_reader.settings().setAttribute(
             QWebEngineSettings.WebAttribute.JavascriptEnabled, False
         )
@@ -1071,6 +1134,10 @@ class InboxView(QWidget):
         self.msg_header_lbl.setText("Select a message to read")
         self.rec_toggle_btn.hide()
         self.card_header.hide()
+        self._visible_atts = []
+        self._att_expanded = False
+        self._clear_att_layout()
+        self.att_container.hide()
         self.web_reader.setHtml("")
         self.reader_stack.setCurrentIndex(0)
 
@@ -1112,7 +1179,196 @@ class InboxView(QWidget):
         self.card_header.show()
         self.reader_stack.setCurrentIndex(1)
 
+        self._load_reader_attachments(msg)
         self.web_reader.setHtml(format_email_html_document(msg.body_text, msg.body_html))
+
+    def _clear_att_layout(self) -> None:
+        while self.att_layout.count():
+            item = self.att_layout.takeAt(0)
+            w = item.widget() if item is not None else None
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+
+    def _load_reader_attachments(self, msg: MailMessage) -> None:
+        self._att_expanded = False
+        atts = self.msg_repo.list_attachments(msg.id)
+        if atts:
+            self._render_reader_attachments(atts)
+            return
+        if msg.has_attachments and msg.uid:
+            self._visible_atts = []
+            self._clear_att_layout()
+            self._att_toggle_btn.hide()
+            self._att_save_all_btn.hide()
+            self.att_layout.addWidget(QLabel("Downloading attachments from server..."))
+            self.att_container.show()
+            if self._att_fetch_worker and self._att_fetch_worker.isRunning():
+                self._att_fetch_worker.quit()
+                self._att_fetch_worker.wait(500)
+            self._att_fetch_worker = AttachmentFetchWorker(self.db, msg.id, parent=self)
+            self._att_fetch_worker.fetched.connect(self._on_reader_attachments_fetched)
+            self._att_fetch_worker.failed.connect(self._on_reader_attachments_failed)
+            self._att_fetch_worker.start()
+        else:
+            self._visible_atts = []
+            self._clear_att_layout()
+            self.att_container.hide()
+
+    def _on_reader_attachments_fetched(self, msg_id: int) -> None:
+        if self._current_msg is None or self._current_msg.id != msg_id:
+            return
+        atts = self.msg_repo.list_attachments(msg_id)
+        if atts:
+            self._render_reader_attachments(atts)
+        else:
+            self._visible_atts = []
+            self._clear_att_layout()
+            self.att_container.hide()
+
+    def _on_reader_attachments_failed(self, err: str) -> None:
+        self._clear_att_layout()
+        self._att_toggle_btn.hide()
+        self._att_save_all_btn.hide()
+        self.att_layout.addWidget(QLabel(f"Attachment download failed: {err}"))
+
+    def _toggle_att_expanded(self) -> None:
+        self._att_expanded = not self._att_expanded
+        self._render_reader_attachments(self._visible_atts)
+
+    def _make_attachment_card(self, att: AttachmentItem) -> QFrame:
+        card = QFrame()
+        card.setFixedSize(230, 32)
+        card.setCursor(Qt.CursorShape.PointingHandCursor)
+        card.setStyleSheet(
+            "QFrame { background-color: #ffffff; border: 1px solid #dce3ec; border-radius: 6px; }"
+            "QFrame:hover { background-color: #f8fafc; border-color: #b6c2d2; }"
+        )
+        row = QHBoxLayout(card)
+        row.setContentsMargins(7, 3, 4, 3)
+        row.setSpacing(6)
+
+        icon_lbl = QLabel()
+        icon_lbl.setPixmap(make_attachment_icon(att.filename).pixmap(18, 18))
+        icon_lbl.setFixedSize(18, 18)
+        icon_lbl.setStyleSheet("border: none; background: transparent;")
+        row.addWidget(icon_lbl)
+
+        size_txt = _format_size(att.size_bytes)
+        name_lbl = QLabel()
+        name_lbl.setStyleSheet("border: none; background: transparent; font-size: 11px; color: #1e293b; font-weight: 500;")
+        fm = QFontMetrics(name_lbl.font())
+        elided_name = fm.elidedText(att.filename, Qt.TextElideMode.ElideRight, 122)
+        name_lbl.setText(elided_name)
+        name_lbl.setToolTip(f"{att.filename} ({size_txt})")
+        row.addWidget(name_lbl, 1)
+
+        size_lbl = QLabel(size_txt)
+        size_lbl.setStyleSheet("border: none; background: transparent; font-size: 10px; color: #64748b;")
+        row.addWidget(size_lbl)
+
+        ext = Path(att.filename).suffix.lower()
+        menu_btn = QToolButton()
+        menu_btn.setText("▾")
+        menu_btn.setFixedSize(18, 22)
+        menu_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu_btn.setStyleSheet(
+            "QToolButton { border: none; background: transparent; color: #475569; font-size: 12px; }"
+            "QToolButton:hover { background-color: #e2e8f0; border-radius: 4px; }"
+            "QToolButton::menu-indicator { image: none; }"
+        )
+        menu = QMenu(menu_btn)
+        if ext in _INAPP_VIEWABLE_EXTS:
+            menu.addAction(
+                "Preview",
+                lambda _checked=False, p=att.local_path, fn=att.filename: self._open_att_in_viewer(p, fn),
+            )
+        menu.addAction(
+            "Open",
+            lambda _checked=False, p=att.local_path: self._open_att_in_os(p),
+        )
+        menu.addAction(
+            "Save As...",
+            lambda _checked=False, a=att: self._save_single_attachment(a),
+        )
+        menu_btn.setMenu(menu)
+        row.addWidget(menu_btn)
+
+        # Clicking the card itself previews (if supported) or opens in OS
+        def _on_card_click(_event) -> None:
+            if ext in _INAPP_VIEWABLE_EXTS:
+                self._open_att_in_viewer(att.local_path, att.filename)
+            else:
+                self._open_att_in_os(att.local_path)
+
+        card.mousePressEvent = _on_card_click  # type: ignore[method-assign]
+        return card
+
+    def _render_reader_attachments(self, atts: list[AttachmentItem]) -> None:
+        self._clear_att_layout()
+        visible_atts = [a for a in atts if not is_inline_signature_artifact(a.filename)]
+        self._visible_atts = visible_atts
+        if not visible_atts:
+            self.att_container.hide()
+            return
+
+        shown = visible_atts if self._att_expanded else visible_atts[:2]
+        for att in shown:
+            self.att_layout.addWidget(self._make_attachment_card(att))
+
+        self._att_scroll.setMaximumHeight(82 if self._att_expanded and len(visible_atts) > 2 else 36)
+
+        total_bytes = sum(max(0, int(a.size_bytes or 0)) for a in visible_atts)
+        if len(visible_atts) > 2:
+            if self._att_expanded:
+                self._att_toggle_btn.setText("⌃ Show fewer attachments")
+            else:
+                self._att_toggle_btn.setText(
+                    f"⌄ Show all {len(visible_atts)} attachments ({_format_size(total_bytes)})"
+                )
+            self._att_toggle_btn.show()
+        else:
+            self._att_toggle_btn.hide()
+
+        self._att_save_all_btn.setVisible(len(visible_atts) > 0)
+        self.att_container.show()
+
+    def _save_single_attachment(self, att: AttachmentItem) -> None:
+        src = Path(att.local_path)
+        if not src.is_file():
+            QMessageBox.warning(self, "Attachment Missing", f"File not found:\n{att.local_path}")
+            return
+        dest, _ = QFileDialog.getSaveFileName(self, "Save Attachment", att.filename)
+        if dest:
+            shutil.copy2(src, dest)
+
+    def _save_all_attachments(self) -> None:
+        if not self._visible_atts:
+            return
+        folder = QFileDialog.getExistingDirectory(self, "Select Folder to Save Attachments")
+        if not folder:
+            return
+        saved = 0
+        dest_dir = Path(folder)
+        for att in self._visible_atts:
+            src = Path(att.local_path)
+            if src.is_file():
+                shutil.copy2(src, dest_dir / att.filename)
+                saved += 1
+        QMessageBox.information(
+            self, "Saved", f"Saved {saved} attachment(s) to:\n{folder}"
+        )
+
+    def _open_att_in_os(self, local_path: str) -> None:
+        if not open_file_in_os(local_path):
+            QMessageBox.warning(self, "Attachment Missing", f"File not found:\n{local_path}")
+
+    def _open_att_in_viewer(self, local_path: str, filename: str) -> None:
+        if not Path(local_path).is_file():
+            QMessageBox.warning(self, "Attachment Missing", f"File not found:\n{local_path}")
+            return
+        dlg = AttachmentPreviewDialog(local_path, filename, parent=self)
+        dlg.exec()
 
     def _delete_selected(self) -> None:
         checked_ids: list[int] = []
